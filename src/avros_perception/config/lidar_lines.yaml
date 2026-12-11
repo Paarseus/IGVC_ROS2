@@ -18,21 +18,27 @@ lidar_line_detector:
 
     publish_debug: true
     # Line points kept in odom this long (s) -> /perception/lidar/lines_accumulated.
-    # Fills the ~1.7 m blind ring around the robot as it drives. 0 = off.
+    # Fills the areas the sensor cannot see (behind / beside the robot) as it
+    # drives. 0 = off.
     accumulate_sec: 2.0
     accumulate_frame: odom
     accumulate_voxel: 0.04
 
     # Ignore the first 10 in (0.254 m) from the LiDAR (3D range from os_sensor).
     range_min: 0.254
-    range_max: 15.0
+    # 15 -> 10 m (2026-11-23): far rings are sparse and caused most false hits.
+    # 10 -> 5 m (2026-12-07): Ouster moved to the front edge of the lower chassis,
+    # tilted 45 deg down. Ground ahead is now seen ~0.97-2.0 m from base_link
+    # (to ~3.3 m at 45 deg off-axis); beyond ~5 m only near-horizontal grazing
+    # hits at the sides remain.
+    range_max: 5.0
     # Only the front 180 deg (base_link: 0 = vehicle front = Ouster-logo side,
     # +90 = left). Everything behind the robot is ignored. 360 = no crop.
     fov_deg: 180.0
     fov_center_deg: 0.0
 
     plane_fit_band: 0.2
-    plane_fit_max_dist: 10.0
+    plane_fit_max_dist: 5.0   # 10 -> 5 m with range_max (2026-12-07)
     plane_fit_stride: 4
     ransac_iterations: 60
     ransac_distance_threshold: 0.06
@@ -40,6 +46,11 @@ lidar_line_detector:
     plane_max_tilt_deg: 10.0
     plane_max_offset: 0.15
     ground_tolerance: 0.08
+    # Candidates must sit flush (within this) with the ground around them
+    # (flat_rows rings each side x background_window columns). Rejects bumps,
+    # kerbs, hoses whose sensor-facing side looks bright. 0 = off.
+    flat_tolerance_m: 0.04
+    flat_rows: 2
     obstacle_rows: 4
     obstacle_height_m: 0.12
     obstacle_clearance_m: 0.35
@@ -60,3 +71,15 @@ lidar_line_detector:
 
     min_run_points: 2
     max_run_width_m: 2.5
+
+    # Shape gate across rings (2026-11-23): group candidates top-down and keep
+    # only long, thin groups. Link distance = max(link_min_m, link_ring_factor x
+    # ring-to-ring ground spacing at that distance). Short thin pieces within
+    # piece_link_m are re-joined if together long + thin (lines crossing in
+    # front). min_line_length_m: 0 turns the gate off.
+    min_line_length_m: 0.5
+    max_line_width_m: 0.3
+    link_min_m: 0.15
+    link_ring_factor: 1.5
+    ring_spacing_deg: 0.7
+    piece_link_m: 1.0

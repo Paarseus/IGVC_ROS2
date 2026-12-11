@@ -17,11 +17,17 @@ background. The detector therefore works ring by ring:
      background).
   5. A point is a line candidate if it is ground and its reflectivity is
      >= min_reflectivity, >= contrast_ratio x background and
-     >= background + contrast_delta.
+     >= background + contrast_delta, and it lies flush (within
+     flat_tolerance_m) with the ground around it: bumps, kerbs and hoses
+     are raised and, facing the beam more directly, also look brighter.
   6. Runs of candidates along each ring are kept only if they have at least
      min_run_points points and are at most max_run_width_m wide, which
      removes single-point speckle and large bright patches (concrete pads,
      painted areas).
+  7. Across rings, the surviving points are grouped top-down (link distance
+     grows with range, like the spacing between rings) and a group is kept
+     only if it is long and thin, i.e. shaped like a painted line. This drops
+     isolated bright spots and compact bright blobs that pass steps 5-6.
 
 Topics:
   in   /ouster/points                         organized PointCloud2 (native)
@@ -31,9 +37,12 @@ Topics:
                                               intensity = reflectivity / background
                                               (publish_debug: true)
 
-The Ouster cannot see the ground closer than ~1.7 m (lowest beam -21.4 deg
-from ~0.67 m up), so near-field lines come only from accumulation or from the
-camera pipelines.
+Mount (2026-12-07): the Ouster sits at the front edge of the lower chassis,
+~0.59 m up, tilted 45 deg forward/down. Straight ahead it sees the ground from
+~0.97 to ~2.0 m in front of base_link (to ~3.3 m at 45 deg off-axis); half the
+beams point at the sky. Areas beside / behind the robot come only from
+accumulation or from the camera pipelines. (Before the move: level on the top
+platform, ~0.67 m up, no ground closer than ~1.7 m.)
 
 detect_lines() is pure (numpy in, numpy out) so the offline bag tool and the
 unit tests run exactly the same code as the node.
@@ -81,9 +90,11 @@ class LineParams:
 
     # Sensor-frame range gate (m): ignore the first 10 in (0.254 m) from the
     # LiDAR. (Flat ground is only hit from ~1.7 m out anyway: lowest beam
-    # -21.4 deg.) Beyond ~12 m a 7.6 cm line is under 2 columns wide.
+    # -21.4 deg.) range_max 10 m (was 15, 2026-11-23): beyond ~10 m the rings
+    # are sparse, the single ground plane is off by several cm and nearly all
+    # false hits in the first live recordings came from there.
     range_min: float = 0.254
-    range_max: float = 15.0
+    range_max: float = 10.0
     # Horizontal field of view kept, in base_link (0 deg = vehicle front = the
     # Ouster-logo side, +90 = left). 180 = front half only; 360 = everything.
     fov_deg: float = 180.0
@@ -118,12 +129,36 @@ class LineParams:
     background_outlier_ratio: float = 1.5
     background_min_support: int = 8   # ground points needed in the window
     # Thresholds. UNTUNED first guesses: asphalt ~5-20, paint ~30-100+.
+    # Flatness: paint lies flush with the ground around it, a bump / kerb /
+    # hose does not (and its face is hit more head-on, so it looks brighter).
+    # A candidate must be within flat_tolerance_m of the mean ground height
+    # in its neighbourhood (flat_rows rings each side x background_window
+    # columns). Measured 2026-11-23: plain ground within +-1.7 cm (<5 m) and
+    # +-4.3 cm (5-8 m) at p1/p99; false hits on a bump 7.7-9.3 cm. 0 = off.
+    flat_tolerance_m: float = 0.04
+    flat_rows: int = 2
     min_reflectivity: float = 20.0
     contrast_ratio: float = 2.0
     contrast_delta: float = 12.0
     # Run gate along each ring.
     min_run_points: int = 2
     max_run_width_m: float = 2.5
+    # Shape gate across rings (top-down, base_link x/y). Candidates are linked
+    # into groups when closer than max(link_min_m, link_ring_factor x the
+    # ground spacing between adjacent rings at that distance), because a line
+    # running away from the robot is hit by successive rings that land
+    # ~0.2 m apart at 3 m but ~0.5 m at 5 m and >1 m at 8 m. A group is kept
+    # only if it is long (>= min_line_length_m along its main axis) and thin
+    # (<= max_line_width_m across it): painted lines are, speckle and blobs
+    # are not. min_line_length_m = 0 disables the gate.
+    min_line_length_m: float = 0.5
+    max_line_width_m: float = 0.3
+    link_min_m: float = 0.15
+    link_ring_factor: float = 1.5
+    ring_spacing_deg: float = 0.7     # OS1-64: ~42.4 deg / 63 beam gaps
+    # Short thin pieces this close are re-joined if together they are long
+    # and thin (lines crossing in front are cut by rings into short pieces).
+    piece_link_m: float = 1.0
 
     @classmethod
     def names(cls):
@@ -194,6 +229,26 @@ def ring_background(
     return bg
 
 
+def local_height(dist: np.ndarray, ground: np.ndarray, window: int, rows: int) -> np.ndarray:
+    """
+    Mean height (signed distance to the ground plane) of the ground points in
+    a neighbourhood of rows-each-side x window columns (columns wrap, rows do
+    not). NaN where there is no ground point in the neighbourhood.
+    """
+    window = max(1, min(int(window), dist.shape[1] - 1 if dist.shape[1] > 1 else 1))
+    s = _circular_window_sum(np.where(ground, dist, 0.0), window)
+    c = _circular_window_sum(ground.astype(np.float64), window)
+    h = dist.shape[0]
+    S = np.zeros_like(s)
+    C = np.zeros_like(c)
+    for k in range(-int(rows), int(rows) + 1):
+        lo, hi = max(0, -k), min(h, h - k)
+        S[lo:hi] += s[lo + k:hi + k]
+        C[lo:hi] += c[lo + k:hi + k]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return S / C
+
+
 def line_candidates(
     refl: np.ndarray,
     background: np.ndarray,
@@ -244,6 +299,91 @@ def filter_runs(
     np.add.at(marker, (rs[keep], cs[keep]), 1)
     np.add.at(marker, (rs[keep], ce[keep]), -1)
     return np.cumsum(marker[:, :w], axis=1) > 0
+
+
+def link_groups(xy: np.ndarray, link: np.ndarray) -> np.ndarray:
+    """
+    Connected components of points: i and j are linked when their distance is
+    <= max(link[i], link[j]). Returns a group label per point (0..k-1).
+    Pairwise, so meant for the few hundred candidates per scan, not raw clouds.
+    """
+    n = xy.shape[0]
+    if n == 0:
+        return np.zeros(0, dtype=np.int64)
+    d2 = ((xy[:, None, :] - xy[None, :, :]) ** 2).sum(axis=2)
+    lim = np.maximum(link[:, None], link[None, :])
+    adj = d2 <= lim * lim
+    labels = np.arange(n)
+    while True:  # min-label propagation; converges in <= graph diameter steps
+        new = np.where(adj, labels[None, :], n).min(axis=1)
+        if np.array_equal(new, labels):
+            break
+        labels = new
+    _, labels = np.unique(labels, return_inverse=True)
+    return labels
+
+
+def group_extent(xy: np.ndarray):
+    """(length, width) of a 2-D point group along / across its principal axis."""
+    if xy.shape[0] < 2:
+        return 0.0, 0.0
+    c = xy - xy.mean(axis=0)
+    _, vecs = np.linalg.eigh(c.T @ c)
+    minor, major = vecs[:, 0], vecs[:, 1]
+    a, b = c @ major, c @ minor
+    return float(a.max() - a.min()), float(b.max() - b.min())
+
+
+def shape_gate(
+    xy: np.ndarray,
+    sensor_height: float,
+    sensor_xy: np.ndarray,
+    min_length: float,
+    max_width: float,
+    link_min: float,
+    link_ring_factor: float,
+    ring_spacing_deg: float,
+    piece_link_m: float = 1.0,
+) -> np.ndarray:
+    """
+    Keep-mask for line candidates (N, 2) in base_link: group them with a
+    range-aware link distance, keep groups that are long and thin.
+    """
+    n = xy.shape[0]
+    if n == 0 or min_length <= 0.0:
+        return np.ones(n, dtype=bool)
+    d = np.hypot(xy[:, 0] - sensor_xy[0], xy[:, 1] - sensor_xy[1])
+    h = max(sensor_height, 0.1)
+    # Ground distance between adjacent beams at horizontal distance d:
+    # d = h / tan(theta) -> |dd/dtheta| = (d^2 + h^2) / h.
+    spacing = (d * d + h * h) / h * np.radians(ring_spacing_deg)
+    link = np.maximum(link_min, link_ring_factor * spacing)
+    labels = link_groups(xy, link)
+    keep = np.zeros(n, dtype=bool)
+    piece = np.zeros(n, dtype=bool)  # short but thin: maybe part of a sparse line
+    for g in range(labels.max() + 1):
+        sel = labels == g
+        length, width = group_extent(xy[sel])
+        if width <= max_width:
+            if length >= min_length:
+                keep[sel] = True
+            else:
+                piece[sel] = True
+    # Second pass: a line crossing in front of the robot is cut by each ring
+    # only briefly, leaving short pieces ~0.5-1 m apart along it. Re-link the
+    # pieces with a wider radius and keep a set of >= 2 pieces if together it
+    # is long and still thin (collinear). Scattered spots form wide groups.
+    if piece.sum() >= 2 and piece_link_m > 0.0:
+        idx = np.nonzero(piece)[0]
+        sub = link_groups(xy[idx], np.full(idx.size, piece_link_m))
+        for g in range(sub.max() + 1):
+            members = idx[sub == g]
+            if np.unique(labels[members]).size < 2:
+                continue
+            length, width = group_extent(xy[members])
+            if length >= min_length and width <= max_width:
+                keep[members] = True
+    return keep
 
 
 def object_feet(
@@ -351,7 +491,21 @@ def detect_lines(
     cand_mask = line_candidates(
         refl, bg, ground, p.min_reflectivity, p.contrast_ratio, p.contrast_delta
     )
+    if p.flat_tolerance_m > 0.0 and cand_mask.any():
+        loc = local_height(dist, ground, p.background_window, p.flat_rows)
+        with np.errstate(invalid="ignore"):
+            cand_mask &= np.abs(dist - loc) <= p.flat_tolerance_m
     line_mask = filter_runs(cand_mask, range_m, p.min_run_points, p.max_run_width_m)
+    if p.min_line_length_m > 0.0 and line_mask.any():
+        rows, cols = np.nonzero(line_mask)
+        sensor = t_base_sensor[:3, 3]
+        sensor_h = float(sensor @ plane[:3] + plane[3])  # height above the ground
+        keep = shape_gate(
+            base[rows, cols, :2], sensor_h, sensor[:2], p.min_line_length_m,
+            p.max_line_width_m, p.link_min_m, p.link_ring_factor, p.ring_spacing_deg,
+            p.piece_link_m,
+        )
+        line_mask[rows[~keep], cols[~keep]] = False
 
     with np.errstate(invalid="ignore", divide="ignore"):
         contrast = np.nan_to_num(refl / bg, nan=0.0, posinf=0.0)

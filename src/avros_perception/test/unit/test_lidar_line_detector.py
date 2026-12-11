@@ -6,8 +6,11 @@ from avros_perception.lidar_line_detector import (
     LineParams,
     detect_lines,
     filter_runs,
+    group_extent,
     line_candidates,
+    link_groups,
     ring_background,
+    shape_gate,
 )
 
 SENSOR_H = 0.67
@@ -156,3 +159,119 @@ def test_points_within_10_inches_are_ignored():
     near_x = res.ground_xyz[np.isclose(res.ground_xyz[:, 2], 0.57), 0]
     assert not np.isclose(near_x, 0.20).any()
     assert np.isclose(near_x, 0.25).sum() == 10
+
+
+# ---- shape gate (long + thin across rings) ----------------------------------
+
+
+def _paint(xyz, refl, x0, x1, y0, y1, value):
+    """Paint the ground hits inside an x/y box (base_link = sensor x/y here)."""
+    ground = np.isclose(xyz[..., 2], -SENSOR_H, atol=1e-6)
+    on = (ground & (xyz[..., 0] >= x0) & (xyz[..., 0] <= x1)
+          & (xyz[..., 1] >= y0) & (xyz[..., 1] <= y1))
+    out = refl.copy()
+    out[on] = value
+    return out
+
+
+def test_link_groups_separates_far_clusters():
+    xy = np.array([[0.0, 0.0], [0.1, 0.0], [0.2, 0.0], [5.0, 5.0], [5.1, 5.0]])
+    labels = link_groups(xy, np.full(5, 0.15))
+    assert labels[0] == labels[1] == labels[2]
+    assert labels[3] == labels[4]
+    assert labels[0] != labels[3]
+
+
+def test_group_extent_of_a_diagonal_line():
+    t = np.linspace(0, 1, 20)
+    xy = np.c_[t, t] / np.sqrt(2)  # 1 m long at 45 deg
+    length, width = group_extent(xy)
+    assert abs(length - 1.0) < 1e-6
+    assert width < 1e-6
+
+
+def test_shape_gate_keeps_line_drops_speckle_and_blob():
+    line = np.c_[np.linspace(3, 4, 6), np.full(6, 1.5)]          # 1 m long
+    speck = np.array([[3.0, -2.0], [3.05, -2.0]])                  # 5 cm
+    gx, gy = np.meshgrid(np.linspace(5, 5.6, 4), np.linspace(-0.3, 0.3, 4))
+    blob = np.c_[gx.ravel(), gy.ravel()]                           # 0.6 x 0.6 m
+    xy = np.vstack([line, speck, blob])
+    keep = shape_gate(xy, 0.62, np.zeros(2), 0.5, 0.3, 0.15, 1.5, 0.7)
+    assert keep[:6].all()
+    assert not keep[6:].any()
+
+
+def test_shape_gate_off_keeps_everything():
+    xy = np.array([[3.0, -2.0], [3.05, -2.0]])
+    assert shape_gate(xy, 0.62, np.zeros(2), 0.0, 0.3, 0.15, 1.5, 0.7).all()
+
+
+def test_forward_line_survives_to_long_range():
+    # Successive rings hit a line running away from the robot far apart;
+    # the range-aware link must still join them into one long group.
+    xyz, refl, t = _scan(stripes=[(1.5, 1.576, 60.0)])
+    res = detect_lines(xyz, refl, t, LineParams())
+    assert res.lines_xyz[:, 0].max() > 6.0
+
+
+def test_crossing_line_in_front_is_kept():
+    xyz, refl, t = _scan()
+    refl = _paint(xyz, refl, 4.0, 4.076, -3.0, 3.0, 60.0)
+    res = detect_lines(xyz, refl, t, LineParams())
+    assert res.lines_xyz.shape[0] > 10
+    assert np.all(np.abs(res.lines_xyz[:, 0] - 4.04) < 0.15)
+
+
+def test_isolated_bright_spots_are_not_lines():
+    xyz, refl, t = _scan()
+    for x, y in [(3.0, -1.0), (4.0, 2.0), (5.5, 0.5), (2.5, 3.0)]:
+        refl = _paint(xyz, refl, x, x + 0.08, y, y + 0.08, 80.0)
+    res = detect_lines(xyz, refl, t, LineParams())
+    assert res.lines_xyz.shape[0] == 0
+    # ...and they really were candidates before the shape gate:
+    res_off = detect_lines(xyz, refl, t, LineParams(min_line_length_m=0.0))
+    assert res_off.lines_xyz.shape[0] > 0
+
+
+def test_bright_blob_seen_by_several_rings_is_not_a_line():
+    # 0.5 m wide, 0.8 m deep: three rings cross it. Each ring alone gives a
+    # thin arc (indistinguishable from a crossing line), but grouped across
+    # rings it is as wide as it is deep, so the gate drops it.
+    xyz, refl, t = _scan()
+    refl = _paint(xyz, refl, 3.0, 3.8, -0.25, 0.25, 80.0)
+    off = detect_lines(xyz, refl, t, LineParams(min_line_length_m=0.0))
+    rings = np.unique(np.round(np.hypot(off.lines_xyz[:, 0], off.lines_xyz[:, 1]), 1))
+    assert rings.size >= 2  # really seen by more than one ring
+    res = detect_lines(xyz, refl, t, LineParams())
+    assert res.lines_xyz.shape[0] == 0
+
+
+# ---- flatness (bumps are not paint) ------------------------------------------
+
+
+def test_local_height_ignores_rows_without_ground():
+    from avros_perception.lidar_line_detector import local_height
+    dist = np.zeros((5, 100))
+    dist[2, 40:45] = 0.07              # a raised strip in one ring
+    ground = np.ones_like(dist, bool)
+    loc = local_height(dist, ground, 61, 2)
+    assert np.all(np.abs(loc[2, 40:45]) < 0.01)  # neighbourhood is mostly flat
+    assert np.isnan(local_height(dist, np.zeros_like(ground), 61, 2)).all()
+
+
+def test_bright_speed_bump_is_not_a_line():
+    # 6 cm high, 20 cm deep, 4 m wide bump crossing in front: inside the 8 cm
+    # ground tolerance and line-shaped, so only the flatness check can drop it.
+    xyz, refl, t = _scan(boxes=[(4.0, 4.2, -2.0, 2.0, 0.06, 60.0)])
+    off = detect_lines(xyz, refl, t, LineParams(flat_tolerance_m=0.0))
+    assert off.lines_xyz.shape[0] > 0          # would have been a false line
+    res = detect_lines(xyz, refl, t, LineParams())
+    assert res.lines_xyz.shape[0] == 0
+
+
+def test_flush_paint_next_to_a_bump_still_detected():
+    xyz, refl, t = _scan(stripes=[(1.5, 1.576, 60.0)],
+                         boxes=[(4.0, 4.2, -1.0, 0.5, 0.06, 10.0)])
+    res = detect_lines(xyz, refl, t, LineParams())
+    assert res.lines_xyz.shape[0] > 20
+    assert np.all(np.abs(res.lines_xyz[:, 1] - 1.54) < 0.1)

@@ -139,10 +139,9 @@
   <!-- so do NOT add those links here (duplicate TF).               -->
   <!-- os_sensor: origin = center of the sensor BASE, +X = away     -->
   <!-- from the cable connector (connector is on -X), Z up.          -->
-  <!-- TODO(measure): mount pose. Assumed to sit on the VLP-16's    -->
-  <!-- mount plate: same X/Y, and Z = VLP-16 optical-center Z       -->
-  <!-- minus 37.7 mm (VLP-16 optical center height above its base). -->
-  <!-- If the connector faces FORWARD on the robot, set rpy yaw=pi. -->
+  <!-- 2026-12-07: mounted at the front edge of the lower chassis, -->
+  <!-- tilted 45 deg forward/down, connector to the back (see the   -->
+  <!-- joint below). TODO(measure): confirm xyz with a tape.        -->
   <!-- ============================================================ -->
   <link name="os_sensor">
     <visual>
@@ -156,10 +155,14 @@
   <joint name="os_sensor_joint" type="fixed">
     <parent link="base_link"/>
     <child link="os_sensor"/>
-    <!-- 2026-11-06: yaw = pi. Live scan showed the chassis self-hits on the sensor -X
-         (connector) side, 0.19-0.65 m out = the robot FRONT, so the connector and the
-         Ouster logo face forward. xyz still the VLP-16-derived estimate (not measured). -->
-    <origin xyz="0.089 0.0 ${xsens_height + 0.159 - 0.0377}" rpy="0 0 ${pi}"/>
+    <!-- 2026-12-07: Ouster MOVED off the top sensor platform to the front edge of the
+         lower chassis section (main box front edge x = 0.686), centred, tilted 45 deg
+         forward/down for close-range ground (white-line) coverage. Connector cable now
+         faces the BACK, so os_sensor +X = robot forward -> yaw 0; pitch +pi/4 leans the
+         sensor top forward. xyz placed by eye in RViz, NOT tape-measured yet.
+         Previous (2026-11-06): xyz="0.089 0.0 ${xsens_height + 0.159 - 0.0377}"
+         rpy="0 0 ${pi}" (top platform, level, connector forward). -->
+    <origin xyz="0.686 0.0 0.565" rpy="0 ${pi/4} 0"/>
   </joint>
 
   <!-- ============================================================ -->
