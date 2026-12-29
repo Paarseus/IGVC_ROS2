@@ -28,6 +28,7 @@ from rosidl_runtime_py.utilities import get_message
 
 
 MAX_INLINE_SEQUENCE_LENGTH = 64
+RGB_TOPIC = '/rgb_camera/image_raw'
 THERMAL_TOPIC = '/thermal_camera/image_raw'
 THERMAL_FIELDS = [
     'bag_timestamp_ns', 'header_timestamp_ns', 'height', 'width',
@@ -297,7 +298,7 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
     output_dir.mkdir(parents=True, exist_ok=True)
     topic_manifest = []
     for topic, rows in messages.items():
-        if topic == THERMAL_TOPIC:
+        if topic in {RGB_TOPIC, THERMAL_TOPIC}:
             continue
         path = output_dir / f'{_safe_topic_name(topic)}.parquet'
         _write_table(path, rows)

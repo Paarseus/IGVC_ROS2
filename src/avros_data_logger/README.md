@@ -155,7 +155,9 @@ the configured timestamp tolerances.
 ### Output files
 
 - `synchronized.parquet` is the main camera-aligned dataset.
-- `<topic_name>.parquet` stores the extracted rows for each recorded topic.
+- `<topic_name>.parquet` stores extracted rows for non-camera topics.
+- RGB camera metadata is included in `synchronized.parquet`; its image bytes
+  remain in the Bronze MCAP.
 - Thermal fields are included in `synchronized.parquet` and are null when no
   thermal camera messages are available.
 - `quality_report.json` records missing messages, timing errors, frame gaps,
