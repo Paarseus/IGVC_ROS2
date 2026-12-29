@@ -162,6 +162,30 @@ Progress and errors are saved in:
 data_logger/data/bronze/<run_id>/automation.log
 ```
 
+## Gold CSV export
+
+Gold is currently run manually from the completed Silver output:
+
+```bash
+python3 src/avros_data_logger/scripts/gold_pipeline.py \
+  --silver-dir data_logger/data/silver/<run_id>
+```
+
+The script writes:
+
+```text
+data_logger/data/gold/<run_id>/
+  synchronized.csv
+  il/il_samples.csv
+  detection_3d/detection_samples.csv
+  gold_manifest.json
+```
+
+The IL CSV keeps rows with IMU, wheel odometry, GNSS, and actuator data. The
+3D-detection CSV keeps rows with RGB and LiDAR matches. All Silver columns are
+kept so users can add or edit fields. Image columns contain file paths, not
+image bytes.
+
 ## Silver Architecture
 
 Silver is built around the RGB camera timeline. Each RGB frame becomes one row
