@@ -130,6 +130,93 @@ per topic, a camera-aligned `synchronized.parquet`, a
 `pyyaml` if they are not already available. Large image and point-cloud
 payloads stay in the Bronze MCAP; Silver records their timestamps and
 metadata. If `/thermal_camera/image_raw` is present, the output also includes
-`thermal_camera_image_raw.parquet` and thermal matches in
-`synchronized.parquet`. The thermal Parquet table retains the raw image byte
-payload; other large binary payloads remain in the Bronze MCAP.
+thermal matches in `synchronized.parquet`. If thermal data is unavailable,
+the thermal fields remain in the schema with null values.
+
+**Keep in mind: the recorded camera images are raw ROS `sensor_msgs/Image`
+messages, not JPEG images.**
+
+## Silver Architecture
+
+Silver is built around the RGB camera timeline. Each RGB frame becomes one row
+in `synchronized.parquet`; other sensor messages are matched to that row using
+the configured timestamp tolerances.
+
+### Output files
+
+- `synchronized.parquet` is the main camera-aligned dataset.
+- `<topic_name>.parquet` stores the extracted rows for each recorded topic.
+- Thermal fields are included in `synchronized.parquet` and are null when no
+  thermal camera messages are available.
+- `quality_report.json` records missing messages, timing errors, frame gaps,
+  and calibration-file status.
+- `silver_manifest.json` records the source run, topic types, and output files.
+
+### Fields in each topic table
+
+- `topic` identifies the original ROS topic.
+- `bag_timestamp_ns` is the rosbag record timestamp.
+- `header_timestamp_ns` is the timestamp from the ROS message header, when it
+  exists.
+- `source_timestamp_ns` is the timestamp selected for synchronization.
+- `corrected_timestamp_ns` includes the configured time offset.
+- `source_row_index` points to the original row in that topic table.
+- ROS message fields are flattened into simple columns.
+
+### Fields in `synchronized.parquet`
+
+- `frame_index` is the sequential RGB-frame number.
+- `master_topic` identifies the synchronization topic.
+- `master_timestamp_ns` is the corrected RGB timestamp.
+- `thermal_available` shows whether thermal data was found in the run.
+- `<topic>_matched` shows whether a topic was found within tolerance.
+- `<topic>_match_error_ms` shows the time difference from the RGB frame.
+- `<topic>_source_row_index` links to the matching topic-table row.
+- `<topic>_timestamp_ns` stores the matched corrected timestamp.
+- `<topic>_<field>` contains the matched ROS field value.
+
+For example, IMU fields use names such as `imu_data_linear_acceleration_x`,
+and LiDAR fields use names such as `velodyne_points_timestamp_ns`.
+
+### Example synchronized row
+
+One row represents one RGB frame and its closest valid sensor messages:
+
+```json
+{
+  "frame_index": 128,
+  "master_topic": "/rgb_camera/image_raw",
+  "master_timestamp_ns": 1735438123456789000,
+  "thermal_available": true,
+
+  "rgb_camera_image_raw_matched": true,
+  "rgb_camera_image_raw_match_error_ms": 0.0,
+  "rgb_camera_image_raw_source_row_index": 128,
+  "rgb_camera_image_raw_timestamp_ns": 1735438123456789000,
+  "rgb_camera_image_raw_width": 640,
+  "rgb_camera_image_raw_height": 480,
+
+  "thermal_camera_image_raw_matched": true,
+  "thermal_camera_image_raw_match_error_ms": 12.4,
+  "thermal_camera_image_raw_source_row_index": 127,
+  "thermal_camera_image_raw_timestamp_ns": 1735438123444389000,
+
+  "imu_data_matched": true,
+  "imu_data_match_error_ms": 3.1,
+  "imu_data_linear_acceleration_x": 0.12,
+  "imu_data_linear_acceleration_y": -0.04,
+  "imu_data_angular_velocity_z": 0.01,
+
+  "velodyne_points_matched": true,
+  "velodyne_points_match_error_ms": 8.7,
+  "velodyne_points_source_row_index": 64,
+
+  "gnss_matched": false,
+  "gnss_match_error_ms": null,
+  "gnss_source_row_index": null
+}
+```
+
+If a sensor is missing or outside its time tolerance, its match flag is
+`false` and its matched values are `null`. The original message remains in the
+topic Parquet table or Bronze MCAP.

@@ -28,6 +28,12 @@ from rosidl_runtime_py.utilities import get_message
 
 
 MAX_INLINE_SEQUENCE_LENGTH = 64
+THERMAL_TOPIC = '/thermal_camera/image_raw'
+THERMAL_FIELDS = [
+    'bag_timestamp_ns', 'header_timestamp_ns', 'height', 'width',
+    'encoding', 'is_bigendian', 'step', 'data_bytes',
+    'source_timestamp_ns', 'source_row_index',
+]
 
 
 def _safe_topic_name(topic: str) -> str:
@@ -139,9 +145,7 @@ def _read_messages(run_dir: Path, storage_id: str, selected_topics):
         if topic not in message_classes:
             continue
         message = deserialize_message(raw_data, message_classes[topic])
-        messages[topic].append(_message_row(
-            topic, bag_timestamp_ns, message,
-            include_binary=(topic == '/thermal_camera/image_raw')))
+        messages[topic].append(_message_row(topic, bag_timestamp_ns, message))
     return topic_types, messages
 
 
@@ -179,7 +183,6 @@ def _nearest(rows, timestamps, target_ns):
 
 def _synchronize(messages, settings):
     master_topic = settings['master_topic']
-    thermal_topic = '/thermal_camera/image_raw'
     if master_topic not in messages:
         raise ValueError(f'Master topic is not in the bag: {master_topic}')
     tolerances = settings.get('tolerances_ms', {})
@@ -194,7 +197,11 @@ def _synchronize(messages, settings):
     }
     fields = {topic: _topic_fields(rows) for topic, rows in ordered.items()}
     master_rows = ordered[master_topic]
-    thermal_available = bool(ordered.get(thermal_topic))
+    thermal_available = bool(ordered.get(THERMAL_TOPIC))
+    if THERMAL_TOPIC not in ordered:
+        ordered[THERMAL_TOPIC] = []
+        timestamps[THERMAL_TOPIC] = []
+        fields[THERMAL_TOPIC] = THERMAL_FIELDS
     synchronized = []
     quality = {topic: {'total': len(rows), 'matched': 0, 'missing': 0,
                       'max_match_error_ms': 0.0}
@@ -290,7 +297,7 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
     output_dir.mkdir(parents=True, exist_ok=True)
     topic_manifest = []
     for topic, rows in messages.items():
-        if topic == '/thermal_camera/image_raw' and not rows:
+        if topic == THERMAL_TOPIC:
             continue
         path = output_dir / f'{_safe_topic_name(topic)}.parquet'
         _write_table(path, rows)
@@ -303,7 +310,7 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
         'silver_schema_version': 2,
         'source_run': str(run_dir),
         'master_topic': master_topic,
-        'thermal_available': bool(messages.get('/thermal_camera/image_raw')),
+        'thermal_available': bool(messages.get(THERMAL_TOPIC)),
         'topics': topic_manifest,
         'matching': quality,
         'master_timing': gap_report,
@@ -316,7 +323,7 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
             'silver_schema_version': 2,
             'source_run': str(run_dir),
             'master_topic': master_topic,
-            'thermal_available': bool(messages.get('/thermal_camera/image_raw')),
+            'thermal_available': bool(messages.get(THERMAL_TOPIC)),
             'synchronized': 'synchronized.parquet',
             'topic_tables': topic_manifest,
             'large_binary_payloads': 'remain in the source MCAP',
