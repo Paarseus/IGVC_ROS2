@@ -1,177 +1,102 @@
 # AVROS Data Logger
 
-## Purpose
+This package provides two Bronze-layer components:
 
-`avros_dataLogger` records ROS RGB and thermal image topics together with vehicle controls and sensor streams. The output is organized for three uses:
+- `avros_camera_bridge`: captures the RGB and thermal UVC cameras with OpenCV
+  and publishes ROS 2 `sensor_msgs/Image` topics.
+- `avros_bronze_recorder`: provides a local Web UI and records raw ROS 2 topics
+  to MCAP using `rosbag2`.
 
-- Object-detection datasets from the saved images
-- Imitation-learning datasets from images paired with control commands
-- Visual-inertial/GNSS processing from the original-rate IMU and GNSS logs
+The Bronze recorder does not synchronize, resize, normalize, or otherwise
+preprocess sensor data. Synchronization, Parquet conversion, quality checks,
+and ML dataset creation belong to later Silver and Gold pipelines.
 
-The included `avros_camera_bridge` publishes two UVC cameras as ROS `sensor_msgs/Image` topics using the device settings in `config/cameras.yaml`. The logger subscribes to those topics, pairs frames by their ROS timestamps, and saves RGB and thermal frames losslessly as PNG. IMU, GNSS, odometry, and actuator values are received from ROS 2 topics.
+## Start the camera bridge
 
-The recording path does not apply contrast enhancement, resize, or JPEG
-compression. RGB and thermal frames are saved as lossless PNG files with
-their ROS timestamps recorded in `camera_log.csv`.
-
-## Output Structure
-
-Each run writes to `data_logger` by default:
-
-```text
-data_logger/
-├── images/
-│   ├── rgb/
-│   │   └── rgb_000012_123456789.png
-│   └── thermal/
-│       └── thermal_000012_123456789.png
-├── camera_log.csv
-├── imu_log.csv
-└── gnss_log.csv
-```
-
-All three CSV files are created when the node starts and updated while the node is running.
-
-## Data Logs
-
-### `camera_log.csv`
-
-One row is written for each saved RGB/thermal image pair. It contains:
-
-- RGB/thermal timestamps, receive times, pair delta, and pair validity
-- Relative paths to the RGB and thermal images
-- Throttle, steering, brake, mode, and emergency-stop state
-- `vehicle_stopped`, which is true when no fresh actuator command exists,
-  emergency stop is active, or throttle and brake are both zero
-- `speed_mps` and `yaw_rate_rps` from odometry
-
-The throttle, steering, and brake values are the commanded controls used as the primary imitation-learning labels.
-
-### `imu_log.csv`
-
-Every received IMU message is written at the original topic rate. It contains:
-
-- The ROS message timestamp and frame ID
-- Orientation quaternion
-- Orientation covariance
-- Angular velocity and covariance
-- Linear acceleration and covariance
-
-This preserves the high-rate IMU stream needed for visual-inertial processing.
-
-### `gnss_log.csv`
-
-Every received GNSS message is written at the original topic rate. It contains:
-
-- The ROS message timestamp and frame ID
-- Fix status and service
-- Latitude, longitude, and altitude
-- All nine position-covariance values
-- Covariance type
-
-## Configuration
-
-Edit `config/cameras.yaml` to set the two camera devices. Stable
-`/dev/v4l/by-id/...` paths are preferred over numeric indexes:
-
-```yaml
-rgb_device: /dev/v4l/by-id/your-rgb-camera
-thermal_device: /dev/v4l/by-id/your-thermal-camera
-rgb_width: 680
-rgb_height: 480
-thermal_width: 640
-thermal_height: 512
-capture_rate_hz: 30.0
-```
-
-Start the camera bridge and logger separately:
+Set the devices in `config/cameras.yaml`. Stable `/dev/v4l/by-id/...` paths are
+preferred over numeric camera indexes.
 
 ```bash
 ros2 launch avros_data_logger cameras.launch.py
-ros2 launch avros_data_logger data_logger.launch.py
 ```
 
-The logger uses `/imu/data` at its existing 100 Hz rate. `pair_tolerance_ms`
-controls the maximum RGB/thermal timestamp difference; the default is 10 ms.
+The default camera topics are:
 
-The default ROS topics are:
-
-| Data | Topic | Message type |
-| --- | --- | --- |
-| IMU | `/imu/data` | `sensor_msgs/Imu` |
-| GNSS | `/gnss` | `sensor_msgs/NavSatFix` |
-| Odometry | `/wheel_odom` | `nav_msgs/Odometry` |
-| Command | `/avros/actuator_command` | `avros_msgs/ActuatorCommand` |
-
-Override topic names when necessary:
-
-```bash
-ros2 run avros_data_logger avros_dataLogger --ros-args \
-  -p imu_topic:=/imu/data \
-  -p gps_topic:=/gnss \
-  -p odometry_topic:=/wheel_odom \
-  -p command_topic:=/avros/actuator_command
+```text
+/rgb_camera/image_raw
+/thermal_camera/image_raw
 ```
 
-## Building and Running
-
-From the workspace root:
+The bridge requests 30 Hz. Verify the actual device rate with:
 
 ```bash
-colcon build --packages-select avros_data_logger
+ros2 topic hz /rgb_camera/image_raw
+ros2 topic hz /thermal_camera/image_raw
+```
+
+## Start Bronze recording
+
+Build and source the workspace:
+
+```bash
+colcon build --packages-select avros_data_logger --symlink-install
 source install/setup.bash
-ros2 run avros_data_logger avros_dataLogger
 ```
 
-Choose another output directory with:
+Start the Web UI recorder:
 
 ```bash
-ros2 run avros_data_logger avros_dataLogger --ros-args \
-  -p output_directory:=/path/to/run_data
+ros2 launch avros_data_logger bronze_recorder.launch.py
 ```
 
-## Timestamp and Synchronization Behavior
+Open this address in a browser:
 
-The RGB and thermal cameras are read in the same timer callback. Their files receive the same image counter and capture timestamp, but ordinary USB cameras are not guaranteed to expose their images at exactly the same instant. Exact exposure synchronization requires hardware triggering or a shared timing source.
-
-The camera log uses the nearest recent command and odometry message. The IMU and GNSS logs do not downsample or wait for camera frames; every received message is written with its own ROS timestamp. This is important for later visual-inertial and GNSS processing.
-
-## Testing
-
-After building the workspace, run the package tests with:
-
-```bash
-colcon test --packages-select avros_data_logger
-colcon test-result --verbose
+```text
+http://127.0.0.1:8080/
 ```
 
-The tests cover camera-device opening behavior, zero-padded image names, CSV headers, and writing individual IMU and GNSS messages. They do not require physical cameras because camera access is mocked.
+Use **Start recording** and **Stop recording**. Each run is saved below:
 
-## Ending a Run
-
-Press `Ctrl-C` to stop the node. The node flushes and closes all three CSV files and releases both cameras.
-
-## Troubleshooting
-
-### A camera cannot be opened
-
-Check the connected video devices:
-
-```bash
-v4l2-ctl --list-devices
+```text
+data/bronze/<run_id>/
+  recording_0.mcap
+  metadata.yaml
+  manifest.json
 ```
 
-Then set the corresponding ROS camera parameter. The thermal camera must appear as a standard Linux video device for OpenCV to read it directly. A camera index of `-1` disables that camera.
+## Recorded topics
 
-### Sensor data is missing
+The default raw topic set is:
 
-Check that the topics are publishing:
-
-```bash
-ros2 topic list
-ros2 topic echo /imu/data
-ros2 topic echo /gnss
-ros2 topic echo /wheel_odom
+```text
+/rgb_camera/image_raw
+/thermal_camera/image_raw
+/imu/data
+/gnss
+/wheel_odom
+/avros/actuator_command
+/navigation/command
+/velodyne_packets
+/velodyne_points
+/tf
+/tf_static
+/diagnostics
 ```
 
-If the topics use different names, pass the appropriate topic parameters when starting the node.
+The navigation command is recorded for Conditional IL and ACT. The recorder
+does not interpret the command value; that happens in the Silver/Gold pipeline.
+
+## Important usage rule
+
+Do not run another logger that opens the cameras directly. The intended flow is:
+
+```text
+camera_bridge_node
+  -> ROS image topics
+  -> avros_bronze_recorder
+  -> raw MCAP Bronze recording
+```
+
+The old CSV/image logger was removed because it paired images and wrote
+processed recording outputs during capture. The new Bronze recorder preserves
+the original ROS messages for later reprocessing.
