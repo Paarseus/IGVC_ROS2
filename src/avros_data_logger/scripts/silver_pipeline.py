@@ -2,7 +2,7 @@
 """Build a camera-aligned Silver dataset from one completed ROS 2 bag.
 
 The pipeline keeps the source MCAP untouched. It writes one table per topic,
-then creates ``synchronized_index.parquet`` with one row per RGB frame. The
+then creates ``synchronized.parquet`` with one row per RGB frame. The
 index contains references and matched values; large image and point-cloud
 payloads remain in the Bronze bag.
 
@@ -43,20 +43,34 @@ def _clean_scalar(value):
     return str(value)
 
 
-def _flatten(value, prefix, output):
+def _flatten(value, prefix, output, include_binary=False):
     """Flatten ROS fields and record only metadata for binary payloads."""
+    is_payload_field = prefix == 'data' or prefix.endswith('_data')
     if value is None:
         if prefix:
             output[prefix] = None
         return
     if isinstance(value, (bytes, bytearray, memoryview)):
-        output[f'{prefix}_bytes'] = len(value)
+        if include_binary and is_payload_field:
+            output[prefix] = bytes(value)
+        else:
+            output[f'{prefix}_bytes'] = len(value)
+        return
+    if hasattr(value, 'tobytes') and callable(value.tobytes):
+        binary = value.tobytes()
+        if include_binary and is_payload_field:
+            output[prefix] = binary
+        else:
+            output[f'{prefix}_bytes'] = len(binary)
         return
     if isinstance(value, (bool, int, float, str)):
         output[prefix] = _clean_scalar(value)
         return
     if isinstance(value, (list, tuple)):
         output[f'{prefix}_count'] = len(value)
+        if include_binary and is_payload_field:
+            output[prefix] = bytes(value)
+            return
         if len(value) <= MAX_INLINE_SEQUENCE_LENGTH and all(
                 isinstance(item, (bool, int, float, str)) for item in value):
             output[prefix] = json.dumps(
@@ -67,7 +81,7 @@ def _flatten(value, prefix, output):
     if callable(fields):
         for field_name in fields():
             child = f'{prefix}_{field_name}' if prefix else field_name
-            _flatten(getattr(value, field_name), child, output)
+            _flatten(getattr(value, field_name), child, output, include_binary)
         return
     if prefix:
         output[prefix] = str(value)
@@ -82,13 +96,13 @@ def _header_timestamp_ns(message):
     return value if value > 0 else None
 
 
-def _message_row(topic, bag_timestamp_ns, message):
+def _message_row(topic, bag_timestamp_ns, message, include_binary=False):
     row = {
         'topic': topic,
         'bag_timestamp_ns': int(bag_timestamp_ns),
         'header_timestamp_ns': _header_timestamp_ns(message),
     }
-    _flatten(message, '', row)
+    _flatten(message, '', row, include_binary)
     return row
 
 
@@ -125,7 +139,9 @@ def _read_messages(run_dir: Path, storage_id: str, selected_topics):
         if topic not in message_classes:
             continue
         message = deserialize_message(raw_data, message_classes[topic])
-        messages[topic].append(_message_row(topic, bag_timestamp_ns, message))
+        messages[topic].append(_message_row(
+            topic, bag_timestamp_ns, message,
+            include_binary=(topic == '/thermal_camera/image_raw')))
     return topic_types, messages
 
 
@@ -163,6 +179,7 @@ def _nearest(rows, timestamps, target_ns):
 
 def _synchronize(messages, settings):
     master_topic = settings['master_topic']
+    thermal_topic = '/thermal_camera/image_raw'
     if master_topic not in messages:
         raise ValueError(f'Master topic is not in the bag: {master_topic}')
     tolerances = settings.get('tolerances_ms', {})
@@ -177,6 +194,7 @@ def _synchronize(messages, settings):
     }
     fields = {topic: _topic_fields(rows) for topic, rows in ordered.items()}
     master_rows = ordered[master_topic]
+    thermal_available = bool(ordered.get(thermal_topic))
     synchronized = []
     quality = {topic: {'total': len(rows), 'matched': 0, 'missing': 0,
                       'max_match_error_ms': 0.0}
@@ -188,6 +206,7 @@ def _synchronize(messages, settings):
             'frame_index': frame_index,
             'master_topic': master_topic,
             'master_timestamp_ns': target,
+            'thermal_available': thermal_available,
         }
         for topic, topic_rows in ordered.items():
             alias = _safe_topic_name(topic)
@@ -207,6 +226,8 @@ def _synchronize(messages, settings):
                 match['corrected_timestamp_ns'] if matched else None)
             for field in fields[topic]:
                 if field in {'source_timestamp_ns', 'corrected_timestamp_ns'}:
+                    continue
+                if field.endswith('_data') or field == 'data':
                     continue
                 output[f'{alias}_{field}'] = match.get(field) if matched else None
             if matched:
@@ -269,17 +290,20 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
     output_dir.mkdir(parents=True, exist_ok=True)
     topic_manifest = []
     for topic, rows in messages.items():
+        if topic == '/thermal_camera/image_raw' and not rows:
+            continue
         path = output_dir / f'{_safe_topic_name(topic)}.parquet'
         _write_table(path, rows)
         topic_manifest.append({
             'topic': topic, 'type': topic_types[topic],
             'rows': len(rows), 'file': path.name,
         })
-    _write_table(output_dir / 'synchronized_index.parquet', synchronized)
+    _write_table(output_dir / 'synchronized.parquet', synchronized)
     report = {
         'silver_schema_version': 2,
         'source_run': str(run_dir),
         'master_topic': master_topic,
+        'thermal_available': bool(messages.get('/thermal_camera/image_raw')),
         'topics': topic_manifest,
         'matching': quality,
         'master_timing': gap_report,
@@ -292,7 +316,8 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
             'silver_schema_version': 2,
             'source_run': str(run_dir),
             'master_topic': master_topic,
-            'synchronized_index': 'synchronized_index.parquet',
+            'thermal_available': bool(messages.get('/thermal_camera/image_raw')),
+            'synchronized': 'synchronized.parquet',
             'topic_tables': topic_manifest,
             'large_binary_payloads': 'remain in the source MCAP',
         }, indent=2) + '\n', encoding='utf-8')

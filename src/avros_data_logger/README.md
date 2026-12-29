@@ -125,8 +125,11 @@ python3 scripts/silver_pipeline.py \
 ```
 
 The pipeline writes `data_logger/data/silver/<run_id>/`, with one Parquet file
-per topic, a camera-aligned `synchronized_index.parquet`, a
+per topic, a camera-aligned `synchronized.parquet`, a
 `quality_report.json`, and a `silver_manifest.json`. Install `pyarrow` and
 `pyyaml` if they are not already available. Large image and point-cloud
 payloads stay in the Bronze MCAP; Silver records their timestamps and
-metadata.
+metadata. If `/thermal_camera/image_raw` is present, the output also includes
+`thermal_camera_image_raw.parquet` and thermal matches in
+`synchronized.parquet`. The thermal Parquet table retains the raw image byte
+payload; other large binary payloads remain in the Bronze MCAP.
