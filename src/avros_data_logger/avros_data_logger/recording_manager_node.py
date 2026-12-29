@@ -193,7 +193,7 @@ class RecordingManagerNode(Node):
 
     def __init__(self):
         super().__init__('avros_bronze_recorder')
-        self.declare_parameter('output_directory', 'data/bronze')
+        self.declare_parameter('output_directory', 'data_logger/data/bronze')
         self.declare_parameter('web_bind_address', '127.0.0.1')
         self.declare_parameter('web_port', 8080)
         self.declare_parameter('topics', DEFAULT_TOPICS)

@@ -63,11 +63,15 @@ within the configured timeout. GNSS additionally requires a valid fix; a GNSS
 topic that is publishing `NO_FIX` is shown as not ready.
 
 ```text
-data/bronze/<run_id>/
+data_logger/data/bronze/<run_id>/
   recording_0.mcap
   metadata.yaml
   manifest.json
 ```
+
+By default, the path is `data_logger/data/bronze/<run_id>/` relative to the
+directory from which the launch command is run. Override it with the launch
+argument `output_directory:=/absolute/path` when needed.
 
 ## Recorded topics
 

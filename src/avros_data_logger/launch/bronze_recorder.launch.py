@@ -9,7 +9,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
-            'output_directory', default_value='data/bronze'),
+            'output_directory', default_value='data_logger/data/bronze'),
         DeclareLaunchArgument(
             'web_bind_address', default_value='127.0.0.1'),
         DeclareLaunchArgument('web_port', default_value='8080'),
