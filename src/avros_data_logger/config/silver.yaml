@@ -1,0 +1,53 @@
+# Silver-layer synchronization and preprocessing settings.
+#
+# Timestamps are nanoseconds in the ROS bag. Offsets are applied as:
+# corrected_timestamp = source_timestamp + offset_ns
+
+silver:
+  ros__parameters:
+    # The RGB camera is the common timeline for Silver rows.
+    master_topic: /rgb_camera/image_raw
+
+    # Maximum allowed distance from a master-frame timestamp when matching a
+    # sensor message. A missing match is recorded as a quality failure.
+    default_tolerance_ms: 50.0
+    tolerances_ms:
+      /rgb_camera/image_raw: 10.0
+      /thermal_camera/image_raw: 50.0
+      /imu/data: 20.0
+      /wheel_odom: 50.0
+      /gnss: 250.0
+      /velodyne_points: 50.0
+      /avros/actuator_command: 50.0
+
+    # Start at zero until measured hardware or driver delays are known.
+    # Positive values move a source timestamp later on the Silver timeline.
+    offsets_ms:
+      /rgb_camera/image_raw: 0.0
+      /thermal_camera/image_raw: 0.0
+      /imu/data: 0.0
+      /wheel_odom: 0.0
+      /gnss: 0.0
+      /velodyne_points: 0.0
+      /avros/actuator_command: 0.0
+
+    imu:
+      enabled: true
+      # Use a causal low-pass filter for training data; it must not use future
+      # samples. The next pipeline step will implement this setting.
+      filter: low_pass
+      cutoff_hz: 10.0
+      order: 2
+
+    calibration:
+      # Paths are relative to this config file unless made absolute.
+      rgb_camera: calibration/rgb_camera_calibration.npz
+      thermal_camera: calibration/thermal_camera_calibration.npz
+      camera_lidar_extrinsics: calibration/camera_lidar_extrinsics.npz
+      imu_extrinsics: calibration/imu_extrinsics.npz
+      version: not-set
+
+    output:
+      # The pipeline can override this with --output-dir.
+      directory: data_logger/data/silver
+      compression: zstd
