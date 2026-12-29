@@ -113,3 +113,18 @@ the original ROS messages for later reprocessing.
 The Web UI also shows live RGB and thermal previews. These previews are created
 in memory from the ROS image topics and are not written into the Bronze data.
 The camera is still opened only once by `avros_camera_bridge`.
+
+## Silver extraction
+
+After a recording is complete, extract message metadata and scalar fields into
+Parquet tables:
+
+```bash
+python3 scripts/silver_pipeline.py \
+  --run-dir data_logger/data/bronze/<run_id>
+```
+
+The extractor writes `data_logger/data/silver/<run_id>/`, with one Parquet
+file per topic and a `silver_manifest.json`. Install `pyarrow` if it is not
+already available. Large image and point-cloud payloads stay in the Bronze
+MCAP; Silver records their timestamps and metadata.
