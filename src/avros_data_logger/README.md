@@ -136,6 +136,16 @@ the thermal fields remain in the schema with null values.
 **Keep in mind: the recorded camera images are raw ROS `sensor_msgs/Image`
 messages, not JPEG images.**
 
+Export image files after recording with:
+
+```bash
+python3 scripts/export_images.py \
+  --run-dir data_logger/data/bronze/<run_id>
+```
+
+RGB frames are written as JPEGs, thermal frames as PNGs, and `images.csv`
+contains the frame timestamps and file paths.
+
 ## Silver Architecture
 
 Silver is built around the RGB camera timeline. Each RGB frame becomes one row
