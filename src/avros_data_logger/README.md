@@ -146,6 +146,22 @@ python3 scripts/export_images.py \
 RGB frames are written as JPEGs, thermal frames as PNGs, and `images.csv`
 contains the frame timestamps and file paths.
 
+## Automatic Silver pipeline
+
+Automatic processing is disabled by default in `config/auto.yaml`:
+
+```yaml
+automate_pipeline: false
+```
+
+Set it to `true` and rebuild the package. After each recording stops, the
+recorder runs Silver first and then exports the camera files. Gold is not run.
+Progress and errors are saved in:
+
+```text
+data_logger/data/bronze/<run_id>/automation.log
+```
+
 ## Silver Architecture
 
 Silver is built around the RGB camera timeline. Each RGB frame becomes one row

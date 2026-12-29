@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import cv2
+from ament_index_python.packages import get_package_share_directory
 import rclpy
 from cv_bridge import CvBridge
 from rclpy.node import Node
@@ -197,12 +199,15 @@ class RecordingManagerNode(Node):
         self.declare_parameter('web_bind_address', '127.0.0.1')
         self.declare_parameter('web_port', 8080)
         self.declare_parameter('topics', DEFAULT_TOPICS)
+        self.declare_parameter('automate_pipeline', False)
 
         output = Path(str(self.get_parameter('output_directory').value)).expanduser()
         self._output = output if output.is_absolute() else Path.cwd() / output
         self._bind = str(self.get_parameter('web_bind_address').value)
         self._port = int(self.get_parameter('web_port').value)
         self._topics = [str(topic) for topic in self.get_parameter('topics').value]
+        self._automate_pipeline = bool(
+            self.get_parameter('automate_pipeline').value)
         self._lock = threading.Lock()
         self._preview_lock = threading.Lock()
         self._bridge = CvBridge()
@@ -387,9 +392,36 @@ class RecordingManagerNode(Node):
                 process.wait(timeout=5)
             self._write_manifest(completed=True)
             run_id = self._run_id
+            run_dir = self._run_dir
             self._process = None
             self.get_logger().info(f'Finished Bronze recording {run_id}')
+            if self._automate_pipeline:
+                threading.Thread(
+                    target=self._run_automation,
+                    args=(run_dir,),
+                    daemon=True,
+                ).start()
+                return f'Finished {run_id}; Silver processing started.'
             return f'Finished {run_id}.'
+
+    def _run_automation(self, run_dir):
+        try:
+            script = Path(get_package_share_directory('avros_data_logger')) \
+                / 'scripts' / 'automate.py'
+            result = subprocess.run(
+                [sys.executable, str(script), '--run-dir', str(run_dir)],
+                cwd=str(run_dir),
+                check=False,
+            )
+            if result.returncode == 0:
+                self.get_logger().info(
+                    f'Silver processing completed for {run_dir.name}')
+            else:
+                self.get_logger().error(
+                    f'Silver processing failed for {run_dir.name} '
+                    f'with code {result.returncode}')
+        except Exception as exc:
+            self.get_logger().error(f'Could not start Silver processing: {exc}')
 
     def status(self):
         with self._lock:

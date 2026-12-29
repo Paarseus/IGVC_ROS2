@@ -1,0 +1,3 @@
+avros_bronze_recorder:
+  ros__parameters:
+    automate_pipeline: false

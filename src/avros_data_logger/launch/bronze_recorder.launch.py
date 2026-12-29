@@ -2,8 +2,9 @@
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
@@ -20,7 +21,11 @@ def generate_launch_description():
             executable='avros_bronze_recorder',
             name='avros_bronze_recorder',
             output='screen',
-            parameters=[{
+            parameters=[PathJoinSubstitution([
+                FindPackageShare('avros_data_logger'),
+                'config',
+                'auto.yaml',
+            ]), {
                 'output_directory': LaunchConfiguration('output_directory'),
                 'web_bind_address': LaunchConfiguration('web_bind_address'),
                 'web_port': LaunchConfiguration('web_port'),
