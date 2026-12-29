@@ -124,7 +124,9 @@ python3 scripts/silver_pipeline.py \
   --run-dir data_logger/data/bronze/<run_id>
 ```
 
-The extractor writes `data_logger/data/silver/<run_id>/`, with one Parquet
-file per topic and a `silver_manifest.json`. Install `pyarrow` if it is not
-already available. Large image and point-cloud payloads stay in the Bronze
-MCAP; Silver records their timestamps and metadata.
+The pipeline writes `data_logger/data/silver/<run_id>/`, with one Parquet file
+per topic, a camera-aligned `synchronized_index.parquet`, a
+`quality_report.json`, and a `silver_manifest.json`. Install `pyarrow` and
+`pyyaml` if they are not already available. Large image and point-cloud
+payloads stay in the Bronze MCAP; Silver records their timestamps and
+metadata.

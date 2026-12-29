@@ -7,6 +7,7 @@ silver:
   ros__parameters:
     # The RGB camera is the common timeline for Silver rows.
     master_topic: /rgb_camera/image_raw
+    expected_master_fps: 30.0
 
     # Maximum allowed distance from a master-frame timestamp when matching a
     # sensor message. A missing match is recorded as a quality failure.
