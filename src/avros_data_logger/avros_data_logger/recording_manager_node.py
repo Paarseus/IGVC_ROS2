@@ -16,8 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import cv2
 import rclpy
+from cv_bridge import CvBridge
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image
 
 
 DEFAULT_TOPICS = [
@@ -49,6 +53,9 @@ _HTML = """<!doctype html>
     .recording { color: #ffcc66; } .idle { color: #8ee28e; }
     pre { background: #252525; padding: 1rem; overflow: auto; }
     .warning { color: #ff9d9d; }
+    .preview-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    .preview { background: #000; min-height: 180px; text-align: center; }
+    .preview img { max-width: 100%; max-height: 360px; }
   </style>
 </head>
 <body>
@@ -59,6 +66,14 @@ _HTML = """<!doctype html>
   <button id="start" onclick="startRecording()">Start recording</button>
   <button id="stop" onclick="stopRecording()">Stop recording</button>
   <p id="message"></p>
+  <div class="preview-grid">
+    <div class="preview"><h2>RGB</h2>
+      <img id="rgb" alt="RGB preview"><p id="rgb-empty">No RGB frame</p>
+    </div>
+    <div class="preview"><h2>Thermal</h2>
+      <img id="thermal" alt="Thermal preview"><p id="thermal-empty">No thermal frame</p>
+    </div>
+  </div>
   <h2>Topics</h2>
   <pre id="topics">loading...</pre>
   <script>
@@ -81,6 +96,15 @@ _HTML = """<!doctype html>
       document.getElementById('start').disabled = s.recording;
       document.getElementById('stop').disabled = !s.recording;
       document.getElementById('topics').textContent = s.topics.join('\\n');
+      updatePreview('rgb', s.rgb_available);
+      updatePreview('thermal', s.thermal_available);
+    }
+    function updatePreview(name, available) {
+      const image = document.getElementById(name);
+      const empty = document.getElementById(name + '-empty');
+      image.style.display = available ? 'block' : 'none';
+      empty.style.display = available ? 'none' : 'block';
+      if (available) image.src = '/frame/' + name + '.jpg?t=' + Date.now();
     }
     refresh();
     setInterval(refresh, 1000);
@@ -105,8 +129,18 @@ class _WebHandler(BaseHTTPRequestHandler):
         elif path == '/status':
             body = json.dumps(self.server.manager.status()).encode()
             self._send(200, 'application/json', body)
+        elif path == '/frame/rgb.jpg':
+            self._send_frame(self.server.manager.preview('rgb'))
+        elif path == '/frame/thermal.jpg':
+            self._send_frame(self.server.manager.preview('thermal'))
         else:
             self._send(404, 'text/plain', b'Not found')
+
+    def _send_frame(self, body):
+        if body is None:
+            self._send(404, 'text/plain', b'No frame available')
+        else:
+            self._send(200, 'image/jpeg', body)
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -153,6 +187,9 @@ class RecordingManagerNode(Node):
         self._port = int(self.get_parameter('web_port').value)
         self._topics = [str(topic) for topic in self.get_parameter('topics').value]
         self._lock = threading.Lock()
+        self._preview_lock = threading.Lock()
+        self._bridge = CvBridge()
+        self._preview_frames = {'rgb': None, 'thermal': None}
         self._process = None
         self._run_id = None
         self._run_dir = None
@@ -161,8 +198,40 @@ class RecordingManagerNode(Node):
         self._server_thread = threading.Thread(
             target=self._server.serve_forever, daemon=True)
         self._server_thread.start()
+        self.create_subscription(
+            Image, '/rgb_camera/image_raw',
+            lambda msg: self._on_image('rgb', msg), qos_profile_sensor_data)
+        self.create_subscription(
+            Image, '/thermal_camera/image_raw',
+            lambda msg: self._on_image('thermal', msg), qos_profile_sensor_data)
         self.get_logger().info(
             f'Bronze Web UI: http://{self._bind}:{self._port}/')
+
+    def _on_image(self, name, msg):
+        """Create an in-memory preview; the original ROS image is untouched."""
+        try:
+            image = self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+            if name == 'thermal' and image.dtype != 'uint8':
+                image = cv2.normalize(image, None, 0, 255, cv2.NORM_MINMAX)
+                image = image.astype('uint8')
+            if image.ndim == 2:
+                preview = image
+            elif image.shape[2] == 4:
+                preview = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+            else:
+                preview = image
+            ok, encoded = cv2.imencode('.jpg', preview, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                with self._preview_lock:
+                    self._preview_frames[name] = encoded.tobytes()
+        except Exception as exc:
+            self.get_logger().warning(
+                f'Could not create {name} preview: {exc}',
+                throttle_duration_sec=5.0)
+
+    def preview(self, name):
+        with self._preview_lock:
+            return self._preview_frames.get(name)
 
     @staticmethod
     def _utc_now():
@@ -248,6 +317,8 @@ class RecordingManagerNode(Node):
                 'run_id': self._run_id if recording else None,
                 'duration_seconds': duration,
                 'topics': self._topics,
+                'rgb_available': self.preview('rgb') is not None,
+                'thermal_available': self.preview('thermal') is not None,
             }
 
     def destroy_node(self):

@@ -100,3 +100,7 @@ camera_bridge_node
 The old CSV/image logger was removed because it paired images and wrote
 processed recording outputs during capture. The new Bronze recorder preserves
 the original ROS messages for later reprocessing.
+
+The Web UI also shows live RGB and thermal previews. These previews are created
+in memory from the ROS image topics and are not written into the Bronze data.
+The camera is still opened only once by `avros_camera_bridge`.
