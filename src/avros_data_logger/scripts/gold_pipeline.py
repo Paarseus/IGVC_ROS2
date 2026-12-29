@@ -15,6 +15,16 @@ ODOM_TOPIC = 'wheel_odom'
 GNSS_TOPIC = 'gnss'
 ACTUATOR_TOPIC = 'avros_actuator_command'
 LIDAR_TOPIC = 'velodyne_points'
+FILTERED_IMU_COLUMNS = [
+    'filtered_imu_orientation_x', 'filtered_imu_orientation_y',
+    'filtered_imu_orientation_z', 'filtered_imu_orientation_w',
+    'filtered_imu_angular_velocity_x',
+    'filtered_imu_angular_velocity_y',
+    'filtered_imu_angular_velocity_z',
+    'filtered_imu_linear_acceleration_x',
+    'filtered_imu_linear_acceleration_y',
+    'filtered_imu_linear_acceleration_z',
+]
 
 
 def _read_rows(silver_dir: Path):
@@ -41,15 +51,76 @@ def _write_csv(path: Path, columns, rows):
             })
 
 
-def _add_common_fields(rows, task):
-    result = []
+def _base_columns():
+    return [
+        'sample_id', 'run_id', 'timestamp_ns', 'source_silver_row',
+        'rgb_image_path', 'thermal_image_path', 'is_valid',
+    ]
+
+
+def _is_metadata_column(column):
+    return column.endswith((
+        '_matched', '_match_error_ms', '_source_row_index',
+        '_timestamp_ns', '_bag_timestamp_ns', '_data_bytes',
+    ))
+
+
+def _task_columns(all_columns, task):
+    columns = _base_columns()
+    if task == 'il':
+        prefixes = ('wheel_odom_', 'gnss_', 'imu_data_', 'filtered_imu_')
+        columns += [
+            column for column in all_columns
+            if column.startswith(prefixes) and not _is_metadata_column(column)
+        ]
+        columns += [
+            column for column in all_columns
+            if any(word in column.lower() for word in ('throttle', 'move', 'stop'))
+            and not _is_metadata_column(column)
+        ]
+        columns += [
+            'imu_data_matched', 'wheel_odom_matched', 'gnss_matched',
+            'avros_actuator_command_matched', 'imu_data_match_error_ms',
+            'wheel_odom_match_error_ms', 'gnss_match_error_ms',
+            'thermal_available', 'throttle', 'move_stop',
+        ]
+        columns += FILTERED_IMU_COLUMNS
+    else:
+        columns += [
+            'velodyne_points_source_row_index',
+            'velodyne_points_timestamp_ns',
+            'velodyne_points_match_error_ms',
+            'velodyne_points_matched',
+            'rgb_camera_image_raw_match_error_ms',
+            'thermal_camera_image_raw_match_error_ms',
+            'thermal_camera_image_raw_matched',
+            'thermal_available',
+            'calibration_available',
+        ]
+    return list(dict.fromkeys(columns))
+
+
+def _make_task_rows(rows, columns, task, run_id):
+    output = []
     for index, row in enumerate(rows):
-        item = dict(row)
-        item['gold_task'] = task
+        item = {column: row.get(column) for column in columns}
         item['sample_id'] = f'{task}_{index:08d}'
+        item['run_id'] = run_id
+        item['timestamp_ns'] = row.get('master_timestamp_ns')
         item['source_silver_row'] = row.get('frame_index', index)
-        result.append(item)
-    return result
+        item['is_valid'] = True
+        if task == 'il':
+            item['throttle'] = next((
+                row[column] for column in row
+                if 'throttle' in column.lower() and row[column] is not None
+            ), '')
+            item['move_stop'] = next((
+                row[column] for column in row
+                if ('move' in column.lower() or 'stop' in column.lower())
+                and row[column] is not None
+            ), '')
+        output.append(item)
+    return output
 
 
 def _add_image_paths(silver_dir: Path, rows):
@@ -103,25 +174,29 @@ def build_gold(silver_dir: Path, output_dir: Path):
     for row in rows:
         row['calibration_available'] = calibration_available
 
-    extra_columns = [
-        'gold_task', 'sample_id', 'source_silver_row',
-        f'{RGB_TOPIC}_path', 'thermal_camera_image_raw_path',
-        'calibration_available',
-    ]
-    columns = list(dict.fromkeys(columns + extra_columns))
+    rows = [dict(row) for row in rows]
+    for row in rows:
+        row['rgb_image_path'] = row.get(f'{RGB_TOPIC}_path', '')
+        row['thermal_image_path'] = row.get(
+            'thermal_camera_image_raw_path', '')
+    run_id = silver_dir.name
 
-    il_rows = _add_common_fields(_subset(
-        rows, [IMU_TOPIC, ODOM_TOPIC, GNSS_TOPIC, ACTUATOR_TOPIC]), 'il')
-    detection_rows = _add_common_fields([
+    il_source = _subset(rows, [IMU_TOPIC, ODOM_TOPIC, GNSS_TOPIC, ACTUATOR_TOPIC])
+    detection_source = [
         row for row in _subset(rows, [RGB_TOPIC, LIDAR_TOPIC])
         if row['calibration_available']
-    ], 'detection_3d')
+    ]
+    il_columns = _task_columns(columns, 'il')
+    detection_columns = _task_columns(columns, 'detection_3d')
+    il_rows = _make_task_rows(il_source, il_columns, 'il', run_id)
+    detection_rows = _make_task_rows(
+        detection_source, detection_columns, 'detection_3d', run_id)
 
     _write_csv(output_dir / 'synchronized.csv', columns, rows)
-    _write_csv(output_dir / 'il' / 'il_samples.csv', columns, il_rows)
+    _write_csv(output_dir / 'il' / 'il_samples.csv', il_columns, il_rows)
     _write_csv(
         output_dir / 'detection_3d' / 'detection_samples.csv',
-        columns, detection_rows)
+        detection_columns, detection_rows)
 
     manifest = {
         'source_silver': str(silver_dir),
@@ -135,7 +210,7 @@ def build_gold(silver_dir: Path, output_dir: Path):
             'il': [IMU_TOPIC, ODOM_TOPIC, GNSS_TOPIC, ACTUATOR_TOPIC],
             'detection_3d': [RGB_TOPIC, LIDAR_TOPIC],
         },
-        'note': 'Images are referenced by path; image bytes are not copied into CSV.',
+        'note': 'Gold CSVs keep task fields and reference image files by path.',
     }
     (output_dir / 'gold_manifest.json').write_text(
         json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
