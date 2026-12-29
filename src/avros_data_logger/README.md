@@ -232,3 +232,28 @@ One row represents one RGB frame and its closest valid sensor messages:
 If a sensor is missing or outside its time tolerance, its match flag is
 `false` and its matched values are `null`. The original message remains in the
 topic Parquet table or Bronze MCAP.
+
+## How to run Silver
+
+Run Silver after the Bronze MCAP recording has stopped:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+python3 src/avros_data_logger/scripts/silver_pipeline.py \
+  --run-dir data_logger/data/bronze/<run_id>
+```
+
+The synchronized dataset is written to:
+
+```text
+data_logger/data/silver/<run_id>/synchronized.parquet
+```
+
+To also export camera files, run:
+
+```bash
+python3 src/avros_data_logger/scripts/export_images.py \
+  --run-dir data_logger/data/bronze/<run_id>
+```

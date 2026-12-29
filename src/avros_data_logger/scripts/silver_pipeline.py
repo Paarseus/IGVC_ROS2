@@ -8,8 +8,7 @@ payloads remain in the Bronze bag.
 
 Example:
     python3 scripts/silver_pipeline.py \\
-        --run-dir data_logger/data/bronze/<run_id> \\
-        --config config/silver.yaml
+        --run-dir data_logger/data/bronze/<run_id>
 """
 
 import argparse
@@ -334,15 +333,13 @@ def _write_outputs(output_dir, run_dir, master_topic, topic_types, messages,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-dir', type=Path, required=True)
-    parser.add_argument('--config', type=Path,
-                        default=Path(__file__).parents[1] / 'config' / 'silver.yaml')
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--storage-id', default='mcap', choices=('mcap', 'sqlite3'))
     parser.add_argument('--topic', dest='topics', action='append')
     args = parser.parse_args()
 
     run_dir = args.run_dir.expanduser().resolve()
-    config_path = args.config.expanduser().resolve()
+    config_path = Path(__file__).parents[1] / 'config' / 'silver.yaml'
     if not run_dir.is_dir():
         parser.error(f'Run directory does not exist: {run_dir}')
     if not config_path.is_file():
