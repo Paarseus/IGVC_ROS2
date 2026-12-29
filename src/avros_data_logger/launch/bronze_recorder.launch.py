@@ -13,6 +13,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'web_bind_address', default_value='127.0.0.1'),
         DeclareLaunchArgument('web_port', default_value='8080'),
+        DeclareLaunchArgument(
+            'sensor_timeout_seconds', default_value='2.0'),
         Node(
             package='avros_data_logger',
             executable='avros_bronze_recorder',
@@ -22,6 +24,8 @@ def generate_launch_description():
                 'output_directory': LaunchConfiguration('output_directory'),
                 'web_bind_address': LaunchConfiguration('web_bind_address'),
                 'web_port': LaunchConfiguration('web_port'),
+                'sensor_timeout_seconds': LaunchConfiguration(
+                    'sensor_timeout_seconds'),
             }],
         ),
     ])

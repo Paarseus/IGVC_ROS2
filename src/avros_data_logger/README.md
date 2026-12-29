@@ -57,6 +57,11 @@ http://127.0.0.1:8080/
 
 Use **Start recording** and **Stop recording**. Each run is saved below:
 
+The Web UI also shows live readiness for the RGB camera, thermal camera, IMU,
+wheel odometry, GNSS, and LiDAR. A sensor is ready when a message was received
+within the configured timeout. GNSS additionally requires a valid fix; a GNSS
+topic that is publishing `NO_FIX` is shown as not ready.
+
 ```text
 data/bronze/<run_id>/
   recording_0.mcap

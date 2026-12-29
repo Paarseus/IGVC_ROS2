@@ -21,7 +21,8 @@ import rclpy
 from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Image, Imu, NavSatFix, PointCloud2
 
 
 DEFAULT_TOPICS = [
@@ -56,6 +57,9 @@ _HTML = """<!doctype html>
     .preview-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
     .preview { background: #000; min-height: 180px; text-align: center; }
     .preview img { max-width: 100%; max-height: 360px; }
+    table { border-collapse: collapse; width: 100%; background: #252525; }
+    th, td { padding: .5rem; border-bottom: 1px solid #444; text-align: left; }
+    .ready { color: #8ee28e; } .not-ready { color: #ff9d9d; }
   </style>
 </head>
 <body>
@@ -74,6 +78,11 @@ _HTML = """<!doctype html>
       <img id="thermal" alt="Thermal preview"><p id="thermal-empty">No thermal frame</p>
     </div>
   </div>
+  <h2>Sensor readiness</h2>
+  <table>
+    <thead><tr><th>Sensor</th><th>Status</th><th>Age</th><th>Details</th></tr></thead>
+    <tbody id="health"><tr><td colspan="4">loading...</td></tr></tbody>
+  </table>
   <h2>Topics</h2>
   <pre id="topics">loading...</pre>
   <script>
@@ -98,6 +107,14 @@ _HTML = """<!doctype html>
       document.getElementById('topics').textContent = s.topics.join('\\n');
       updatePreview('rgb', s.rgb_available);
       updatePreview('thermal', s.thermal_available);
+      const health = document.getElementById('health');
+      health.innerHTML = Object.entries(s.sensors).map(([name, value]) => {
+        const state = value.ready ? 'READY' : 'NOT READY';
+        const cls = value.ready ? 'ready' : 'not-ready';
+        return `<tr><td>${name}</td><td class="${cls}">${state}</td>` +
+          `<td>${value.age_ms === null ? '-' : value.age_ms + ' ms'}</td>` +
+          `<td>${value.details}</td></tr>`;
+      }).join('');
     }
     function updatePreview(name, available) {
       const image = document.getElementById(name);
@@ -190,6 +207,19 @@ class RecordingManagerNode(Node):
         self._preview_lock = threading.Lock()
         self._bridge = CvBridge()
         self._preview_frames = {'rgb': None, 'thermal': None}
+        self._health_lock = threading.Lock()
+        self._sensor_timeout_ns = int(
+            float(self.declare_parameter('sensor_timeout_seconds', 2.0).value)
+            * 1e9)
+        self._sensor_last_seen = {
+            'RGB camera': None,
+            'Thermal camera': None,
+            'IMU': None,
+            'Wheel odometry': None,
+            'GNSS': None,
+            'LiDAR': None,
+        }
+        self._gnss_fix_status = None
         self._process = None
         self._run_id = None
         self._run_dir = None
@@ -204,12 +234,23 @@ class RecordingManagerNode(Node):
         self.create_subscription(
             Image, '/thermal_camera/image_raw',
             lambda msg: self._on_image('thermal', msg), qos_profile_sensor_data)
+        self.create_subscription(
+            Imu, '/imu/data', self._on_imu, qos_profile_sensor_data)
+        self.create_subscription(
+            Odometry, '/wheel_odom', self._on_odom, qos_profile_sensor_data)
+        self.create_subscription(
+            NavSatFix, '/gnss', self._on_gnss, qos_profile_sensor_data)
+        self.create_subscription(
+            PointCloud2, '/velodyne_points', self._on_lidar,
+            qos_profile_sensor_data)
         self.get_logger().info(
             f'Bronze Web UI: http://{self._bind}:{self._port}/')
 
     def _on_image(self, name, msg):
         """Create an in-memory preview; the original ROS image is untouched."""
         try:
+            sensor_name = 'RGB camera' if name == 'rgb' else 'Thermal camera'
+            self._mark_sensor(sensor_name)
             image = self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
             if name == 'thermal' and image.dtype != 'uint8':
                 image = cv2.normalize(image, None, 0, 255, cv2.NORM_MINMAX)
@@ -228,6 +269,51 @@ class RecordingManagerNode(Node):
             self.get_logger().warning(
                 f'Could not create {name} preview: {exc}',
                 throttle_duration_sec=5.0)
+
+    def _mark_sensor(self, name):
+        with self._health_lock:
+            self._sensor_last_seen[name] = time.monotonic_ns()
+
+    def _on_imu(self, _msg):
+        self._mark_sensor('IMU')
+
+    def _on_odom(self, _msg):
+        self._mark_sensor('Wheel odometry')
+
+    def _on_gnss(self, msg):
+        self._mark_sensor('GNSS')
+        with self._health_lock:
+            self._gnss_fix_status = int(msg.status.status)
+
+    def _on_lidar(self, _msg):
+        self._mark_sensor('LiDAR')
+
+    def _sensor_status(self):
+        now = time.monotonic_ns()
+        with self._health_lock:
+            last_seen = dict(self._sensor_last_seen)
+            gnss_fix_status = self._gnss_fix_status
+
+        result = {}
+        for name, timestamp in last_seen.items():
+            age_ms = None if timestamp is None else int((now - timestamp) / 1e6)
+            recent = timestamp is not None and now - timestamp <= self._sensor_timeout_ns
+            details = 'message received recently' if recent else 'no recent message'
+            ready = recent
+            if name == 'GNSS':
+                if not recent:
+                    details = 'no recent GNSS message'
+                elif gnss_fix_status is None or gnss_fix_status < 0:
+                    ready = False
+                    details = f'no valid fix (status={gnss_fix_status})'
+                else:
+                    details = f'valid fix (status={gnss_fix_status})'
+            result[name] = {
+                'ready': ready,
+                'age_ms': age_ms,
+                'details': details,
+            }
+        return result
 
     def preview(self, name):
         with self._preview_lock:
@@ -319,6 +405,7 @@ class RecordingManagerNode(Node):
                 'topics': self._topics,
                 'rgb_available': self.preview('rgb') is not None,
                 'thermal_available': self.preview('thermal') is not None,
+                'sensors': self._sensor_status(),
             }
 
     def destroy_node(self):
